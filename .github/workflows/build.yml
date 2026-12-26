@@ -1,0 +1,49 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      # Deliberately the iOS 26 SDK: apps built with it still get the external
+      # display scene from Info.plist on iOS 27.
+      - name: Select Xcode 26
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app | grep -vi beta | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+
+      - name: Compile and package
+        run: |
+          APP=Payload/TubeShell.app
+          mkdir -p "$APP"
+          xcrun -sdk iphoneos swiftc -parse-as-library -swift-version 5 -O \
+            -module-name TubeShell -target arm64-apple-ios17.0 \
+            Sources/*.swift -o "$APP/TubeShell"
+          cp Info.plist "$APP/Info.plist"
+          plutil -lint "$APP/Info.plist"
+          xcrun vtool -show-build "$APP/TubeShell"
+          zip -qr TubeShell.ipa Payload
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Info.plist)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" TubeShell.ipa --clobber
+          else
+            gh release create "$TAG" TubeShell.ipa \
+              --title "TubeShell $TAG" \
+              --notes "Unsigned IPA. Install with SideStore." \
+              --target "$GITHUB_SHA" --latest
+          fi
